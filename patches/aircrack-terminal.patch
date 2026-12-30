@@ -1,0 +1,174 @@
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -7,8 +7,8 @@
+     ndkVersion = System.getenv("JITPACK_NDK_VERSION") ?: project.properties.ndkVersion
+     def appVersionName = System.getenv("TERMUX_APP_VERSION_NAME") ?: ""
+     def apkVersionTag = System.getenv("TERMUX_APK_VERSION_TAG") ?: ""
+-    def splitAPKsForDebugBuilds = System.getenv("TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS") ?: "1"
+-    def splitAPKsForReleaseBuilds = System.getenv("TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: "0" // F-Droid does not support split APKs #1904
++    def splitAPKsForDebugBuilds = "0"
++    def splitAPKsForReleaseBuilds = "0"
+ 
+     dependencies {
+         implementation "androidx.annotation:annotation:1.3.0"
+@@ -30,20 +30,24 @@
+         applicationId "com.termux"
+         minSdkVersion project.properties.minSdkVersion.toInteger()
+         targetSdkVersion project.properties.targetSdkVersion.toInteger()
+-        versionCode 1002
+-        versionName "0.118.3"
++        versionCode 1003
++        versionName "1.0.0"
+ 
+         if (appVersionName) versionName = appVersionName
+         validateVersionName(versionName)
+ 
+         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
+-        manifestPlaceholders.TERMUX_APP_NAME = "Termux"
++        manifestPlaceholders.TERMUX_APP_NAME = "Aircrack Terminal"
+         manifestPlaceholders.TERMUX_API_APP_NAME = "Termux:API"
+         manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termux:Boot"
+         manifestPlaceholders.TERMUX_FLOAT_APP_NAME = "Termux:Float"
+         manifestPlaceholders.TERMUX_STYLING_APP_NAME = "Termux:Styling"
+         manifestPlaceholders.TERMUX_TASKER_APP_NAME = "Termux:Tasker"
+         manifestPlaceholders.TERMUX_WIDGET_APP_NAME = "Termux:Widget"
++
++        ndk {
++            abiFilters 'arm64-v8a'
++        }
+ 
+         externalNativeBuild {
+             ndkBuild {
+@@ -62,15 +66,6 @@
+         }
+     }
+ 
+-    signingConfigs {
+-        debug {
+-            storeFile file('dev_keystore.jks')
+-            keyAlias 'alias'
+-            storePassword 'xrj45yWGLbsO7W0v'
+-            keyPassword 'xrj45yWGLbsO7W0v'
+-        }
+-    }
+-
+     buildTypes {
+         release {
+             minifyEnabled true
+@@ -79,7 +74,7 @@
+         }
+ 
+         debug {
+-            signingConfig signingConfigs.debug
++            // Use the local Android SDK debug signing key, not the public upstream key.
+         }
+     }
+ 
+@@ -114,10 +109,10 @@
+         variant.outputs.all { output ->
+             if (variant.buildType.name == "debug") {
+                 def abi = output.getFilter(com.android.build.OutputFile.ABI)
+-                outputFileName = new File("termux-app_" + (apkVersionTag ? apkVersionTag : "debug") + "_" + (abi ? abi : "universal") + ".apk")
++                outputFileName = new File("aircrack-terminal_" + (apkVersionTag ? apkVersionTag : "debug") + "_" + (abi ? abi : "universal") + ".apk")
+             } else if (variant.buildType.name == "release") {
+                 def abi = output.getFilter(com.android.build.OutputFile.ABI)
+-                outputFileName = new File("termux-app_" + (apkVersionTag ? apkVersionTag : "release") + "_" + (abi ? abi : "universal") + ".apk")
++                outputFileName = new File("aircrack-terminal_" + (apkVersionTag ? apkVersionTag : "release") + "_" + (abi ? abi : "universal") + ".apk")
+             }
+         }
+     }
+@@ -197,9 +192,6 @@
+     doLast {
+         def version = "2025.03.28-r1+apt-android-7"
+         downloadBootstrap("aarch64", "c8d702b6f742935001c37cda81b8ac69504a95d5cf28f2899532dd8cd4b057eb", version)
+-        downloadBootstrap("arm",     "f3bb9d1b32552b34fff41861dbf193ec5ba2848d67d779ac1c7256da6640f85d", version)
+-        downloadBootstrap("i686",    "36db3e1ac3547f9a174fd763bd9a484fa1a3449cdd81e1cf2408ff0454f839c6", version)
+-        downloadBootstrap("x86_64",  "1c124ec2396ee70a51b0b0a574f29aa659526aa2b9f558f993b2fb05d1e51855", version)
+     }
+ }
+ 
+--- a/terminal-emulator/build.gradle
++++ b/terminal-emulator/build.gradle
+@@ -16,7 +16,7 @@
+         }
+ 
+         ndk {
+-            abiFilters 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a'
++            abiFilters 'arm64-v8a'
+         }
+     }
+ 
+--- a/app/src/main/java/com/termux/app/terminal/TermuxTerminalSessionClient.java
++++ b/app/src/main/java/com/termux/app/terminal/TermuxTerminalSessionClient.java
+@@ -29,6 +29,8 @@
+ 
+ import java.io.File;
+ import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.IOException;
+ import java.io.InputStream;
+ import java.util.Properties;
+ 
+@@ -345,7 +347,30 @@
+                 workingDirectory = currentSession.getCwd();
+             }
+ 
+-            TermuxSession newTermuxSession = service.createTermuxSession(null, null, null, workingDirectory, isFailSafe, sessionName);
++            TermuxSession newTermuxSession;
++            if (isFailSafe) {
++                newTermuxSession = service.createTermuxSession(null, null, null, workingDirectory, true, sessionName);
++            } else {
++                // The actual Linux PTY stays inside this Activity. No external Termux app is used.
++                File launcher = new File(mActivity.getFilesDir(), "aircrack-start.sh");
++                try (InputStream in = mActivity.getAssets().open("aircrack-start.sh");
++                     FileOutputStream out = new FileOutputStream(launcher)) {
++                    byte[] buffer = new byte[4096];
++                    int count;
++                    while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
++                } catch (IOException e) {
++                    new AlertDialog.Builder(mActivity)
++                        .setTitle("Aircrack Terminal")
++                        .setMessage("Não foi possível preparar o terminal. " + e.getMessage())
++                        .setPositiveButton(android.R.string.ok, null).show();
++                    return;
++                }
++                newTermuxSession = service.createTermuxSession(
++                    TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/bash",
++                    new String[]{launcher.getAbsolutePath()}, null,
++                    TermuxConstants.TERMUX_HOME_DIR_PATH, false,
++                    sessionName == null ? "Aircrack" : sessionName);
++            }
+             if (newTermuxSession == null) return;
+ 
+             TerminalSession newTerminalSession = newTermuxSession.getTerminalSession();
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2,7 +2,7 @@
+ 
+ <!DOCTYPE resources [
+     <!ENTITY TERMUX_PACKAGE_NAME "com.termux">
+-    <!ENTITY TERMUX_APP_NAME "Termux">
++    <!ENTITY TERMUX_APP_NAME "Aircrack Terminal">
+     <!ENTITY TERMUX_API_APP_NAME "Termux:API">
+     <!ENTITY TERMUX_BOOT_APP_NAME "Termux:Boot">
+     <!ENTITY TERMUX_FLOAT_APP_NAME "Termux:Float">
+@@ -26,7 +26,7 @@
+ 
+ 
+     <!-- Termux Bootstrap Packages Installation -->
+-    <string name="bootstrap_installer_body">Installing bootstrap packages…</string>
++    <string name="bootstrap_installer_body">Preparando o terminal Linux…</string>
+     <string name="bootstrap_error_title">Unable to install bootstrap</string>
+     <string name="bootstrap_error_body">&TERMUX_APP_NAME; was unable to install the bootstrap packages.</string>
+     <string name="bootstrap_error_abort">Abort</string>
+--- a/termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java
++++ b/termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java
+@@ -276,7 +276,7 @@
+      */
+ 
+     /** Termux app name */
+-    public static final String TERMUX_APP_NAME = "Termux"; // Default: "Termux"
++    public static final String TERMUX_APP_NAME = "Aircrack Terminal"; // Default: "Termux"
+     /** Termux package name */
+     public static final String TERMUX_PACKAGE_NAME = "com.termux"; // Default: "com.termux"
+     /** Termux Github repo name */
